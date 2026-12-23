@@ -43,8 +43,8 @@ for Simpson's paradox), `punchcard`.
 `cachepolicy`, `latencybw`, `aimd`, `bdp`, `reliability`, `retrystorm`, `fleet`.
 
 **Advanced browser integration** — `surface` (a raw HTML/JS escape hatch),
-`gpulife` (WebGPU for browser-side parallelism), `turing` (native fan-out vs.
-single-threaded browser execution).
+`gpulife` (WebGPU for browser-side parallelism), `turing` (parallel in principle, serial in
+fact: when splitting work across cores doesn't pay).
 
 **Live feeds** — `sensorfeed`, `homefeed`, `tickerfeed`, `apifeed` (each is a
 pure notebook plus a `driver/` that pushes data through the set port; see

@@ -574,8 +574,8 @@
         <div class="tlinks"><a class="go" href="demos/gpulife/index.html">Open demo</a><a class="src" href="https://github.com/scttfrdmn/go-notebook/tree/main/examples/gpulife">View source ↗</a></div>
       </div>
       <div class="tile">
-        <div class="top"><h3><a href="demos/turing/index.html">turing</a></h3><span class="tag">fan-out</span></div>
-        <p class="what">Gray-Scott reaction-diffusion: spots, stripes, and mazes from two numbers. Scrub the step count to grow the pattern. The grid update is embarrassingly parallel — the fan-out is real natively and absent in the single-threaded tab, the WASM caveat as the exhibit.</p>
+        <div class="top"><h3><a href="demos/turing/index.html">turing</a></h3><span class="tag">honest limit</span></div>
+        <p class="what">Gray-Scott reaction-diffusion: spots, stripes, and mazes from two numbers. Scrub the step count to grow the pattern. The grid update looks embarrassingly parallel, but at this size a step is too little work to split across cores — so it runs serially everywhere, and says why.</p>
         <div class="foot"><span class="badge live">runs in browser</span></div>
         <div class="tlinks"><a class="go" href="demos/turing/index.html">Open demo</a><a class="src" href="https://github.com/scttfrdmn/go-notebook/tree/main/examples/turing">View source ↗</a></div>
       </div>
