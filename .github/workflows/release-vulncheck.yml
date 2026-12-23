@@ -1,0 +1,36 @@
+name: release vulncheck
+
+# The CI govulncheck job scans SOURCE with the newest Go, so it can never see that
+# a PUBLISHED binary embeds an older standard library. That is exactly how v0.5.2
+# shipped: built with go1.27.3, it carried 7 stdlib vulnerabilities fixed in
+# go1.27.4/1.27.5 (including net/http's MaxBytesReader and ReverseProxy, both of
+# which the toolchain uses) while every CI run stayed green. This job scans the
+# latest release's actual binary weekly; when it fails, a Go patch release has
+# outdated what users download, and the fix is a patch release of go-notebook
+# (the Release workflow builds with the newest Go 1.27.x).
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: govulncheck the latest published binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p 'go-notebook_*_linux_amd64.tar.gz'
+          tar xzf go-notebook_*_linux_amd64.tar.gz notebook
+          echo "scanning $tag — $(go version ./notebook)"
+          go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary ./notebook
