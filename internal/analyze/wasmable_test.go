@@ -1,7 +1,9 @@
 package analyze
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/scttfrdmn/go-notebook/internal/graph"
@@ -127,5 +129,39 @@ func fine() (n int) { return 1 }
 `)
 	if ok || len(blockers) != 1 || blockers[0] != "dialCell" {
 		t.Errorf("want exactly dialCell blocked under WASI, got ok=%v blockers=%v", ok, blockers)
+	}
+}
+
+// TestLoadFailureIsNotAVerdict: when a DEPENDENCY fails to load, the notebook
+// package itself can look clean while SSA quietly drops it as ill-typed. Then
+// every cell came back "not found", and the wasm/wasip1 gates reported that as
+// "these cells touch net or os/exec", a portability verdict made from no
+// analysis at all. Found by the Burroughs fork: a go1.28 `go` on PATH made every
+// stdlib package fail with "requires newer Go version". LoadForPurity must
+// refuse the load instead, so the caller reports a load error.
+func TestLoadFailureIsNotAVerdict(t *testing.T) {
+	dir := writeNotebook(t, `
+import "nbtest/broken"
+// cell is pure arithmetic over a dependency that doesn't type-check.
+func cell() (n int) { return broken.One }
+`)
+	if err := os.MkdirAll(filepath.Join(dir, "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dir, "broken"), "broken.go",
+		"package broken\n\nconst One = 1\n\nfunc bad() int { return \"not an int\" }\n")
+
+	pkg, err := LoadForPurity(dir)
+	if err == nil {
+		g, _, aerr := TypesAnalyzer{}.Analyze(dir)
+		if aerr != nil {
+			t.Fatalf("LoadForPurity accepted a broken dependency (and Analyze said %v)", aerr)
+		}
+		ok, blockers := NotebookWASIable(pkg, g)
+		t.Fatalf("LoadForPurity accepted a package whose dependency failed to type-check; "+
+			"the WASI gate then said ok=%v blockers=%v from a failed analysis", ok, blockers)
+	}
+	if !strings.Contains(err.Error(), "broken") {
+		t.Errorf("the load error should name the failing package, got: %v", err)
 	}
 }
