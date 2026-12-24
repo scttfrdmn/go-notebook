@@ -38,7 +38,7 @@ func MainPackage(g *graph.Graph, info analyze.PackageInfo) (GeneratedFile, error
 	// the --set/--json machinery references all of them. (The old string-parser
 	// pulled in strconv only for numeric-leaf notebooks; routing --set through
 	// engine.CoerceWire removed the one conditional import.)
-	for _, imp := range []string{"context", "crypto/rand", "encoding/hex", "encoding/json", "flag", "fmt", "log", "os", "sort", "strings"} {
+	for _, imp := range []string{"context", "crypto/rand", "encoding/hex", "encoding/json", "flag", "fmt", "log", "os", "runtime", "sort", "strings", "time"} {
 		fmt.Fprintf(&b, "\t%q\n", imp)
 	}
 	fmt.Fprintf(&b, "\n\t%q\n\t%q\n\t%s %q\n)\n\n",
@@ -260,6 +260,14 @@ func mainBody(alias string) string {
 	flag.Var(&sets, "set", "override a leaf: --set leaf=value (repeatable)")
 	flag.Parse()
 
+	// A wasip1 build is the native target compiled for WASI (#255). WASI has no
+	// sockets, so serve mode can't work there; say so instead of failing later
+	// with an unrelated error (opening the head file without a preopened dir).
+	if runtime.GOOS == "wasip1" && !*headless && !*asJSON {
+		fmt.Fprintln(os.Stderr, "notebook: this is a wasip1 build; WASI has no sockets, so it runs batch only: pass --headless or --json")
+		os.Exit(2)
+	}
+
 	// headSpecified reports whether --head was passed explicitly, distinct from the
 	// flag merely holding its default; it selects head persistence by mode below.
 	headSpecified := false
@@ -312,6 +320,9 @@ func mainBody(alias string) string {
 	// the documented chokepoint. This deletes the old string-only parser that
 	// could set only int/float/bool and silently stored a raw string for a
 	// composite leaf. A bad --set is fatal: a user override is worth stopping for.
+	// Each override can run its own recompute wave, so the NOTEBOOK_STATS clock
+	// starts here, not at RunAll.
+	start := time.Now()
 	for _, s := range sets {
 		name, raw, ok := cutEquals(s)
 		if !ok {
@@ -326,6 +337,20 @@ func mainBody(alias string) string {
 		rt.RunAll(ctx)
 		if *asJSON {
 			printJSON(` + alias + `.NotebookProvenance, rt.Finals())
+		}
+		// NOTEBOOK_STATS=1 adds one JSON line on STDERR (stdout's --json stays
+		// byte-identical): the scheduler's peak cells-in-flight, with the
+		// settings that bound it. Equal output can't show that concurrency was
+		// reached; this can (#256). wallMs covers the --set waves and RunAll.
+		if os.Getenv("NOTEBOOK_STATS") != "" {
+			stats, _ := json.Marshal(map[string]any{
+				"event":        "stats",
+				"peakInFlight": rt.PeakInFlight(),
+				"gomaxprocs":   runtime.GOMAXPROCS(0),
+				"serial":       *serial,
+				"wallMs":       time.Since(start).Milliseconds(),
+			})
+			fmt.Fprintln(os.Stderr, string(stats))
 		}
 		return
 	}

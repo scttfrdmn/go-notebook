@@ -40,7 +40,9 @@ compile to WASM); the rest are the same file built as a native binary.
 for Simpson's paradox), `punchcard`.
 
 **Systems and HPC** — `critpath`, `backfill`, `roofline`, `amdahl`, `fattree`,
-`cachepolicy`, `latencybw`, `aimd`, `bdp`, `reliability`, `retrystorm`, `fleet`.
+`cachepolicy`, `latencybw`, `aimd`, `bdp`, `reliability`, `retrystorm`, `fleet`,
+`ensemble` (eight independent cells the scheduler runs at once, bit-identical
+on every target; the notebook `turing` points to).
 
 **Advanced browser integration** — `surface` (a raw HTML/JS escape hatch),
 `gpulife` (WebGPU for browser-side parallelism), `turing` (parallel in principle, serial in

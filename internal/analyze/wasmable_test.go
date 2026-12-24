@@ -84,3 +84,48 @@ func fileCell() (s string) { b, _ := os.ReadFile("/x"); return string(b) }
 	// non-portable via the global Source interface — the same conservatism as
 	// fmt→os in purity. Over-rejection is the safe direction; not asserted here.)
 }
+
+// TestWASIRuleIsNotTheBrowserRule pins the reason --target=wasip1 has its own
+// rule (#255): WASI has a filesystem, so a cell that reads a file can't go to
+// the browser but CAN go to wasip1; a cell that dials out can go to neither,
+// because WASI has no sockets.
+func TestWASIRuleIsNotTheBrowserRule(t *testing.T) {
+	load := func(src string) (*graph.Graph, bool, []graph.CellID) {
+		t.Helper()
+		dir := writeNotebook(t, src)
+		g, _, err := TypesAnalyzer{}.Analyze(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := LoadForPurity(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		WASMability(pkg, g)
+		ok, blockers := NotebookWASIable(pkg, g)
+		return g, ok, blockers
+	}
+
+	g, ok, blockers := load(`
+import "os"
+// fileCell reads a file: not for the browser, fine under WASI.
+func fileCell() (s string) { b, _ := os.ReadFile("/x"); return string(b) }
+`)
+	if g.Cells["fileCell"].WASMable {
+		t.Error("os.ReadFile must not be browser-portable")
+	}
+	if !ok {
+		t.Errorf("os.ReadFile should be WASI-able, got blockers %v", blockers)
+	}
+
+	_, ok, blockers = load(`
+import "net"
+// dialCell opens a socket: WASI has none.
+func dialCell() (ok bool) { c, err := net.Dial("tcp", "x:1"); if err == nil { c.Close() }; return err == nil }
+// fine is pure arithmetic and must not be named as a blocker.
+func fine() (n int) { return 1 }
+`)
+	if ok || len(blockers) != 1 || blockers[0] != "dialCell" {
+		t.Errorf("want exactly dialCell blocked under WASI, got ok=%v blockers=%v", ok, blockers)
+	}
+}
