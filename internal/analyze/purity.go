@@ -1,7 +1,10 @@
 package analyze
 
 import (
+	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/cha"
@@ -119,10 +122,40 @@ func LoadForPurity(dir string) (*packages.Package, error) {
 	if len(pkgs) == 0 {
 		return nil, fmt.Errorf("no Go package found in %s", dir)
 	}
-	if len(pkgs[0].Errors) > 0 {
-		return nil, fmt.Errorf("package %s has errors: %w", pkgs[0].Name, pkgs[0].Errors[0])
+	if err := loadErrors(pkgs[0]); err != nil {
+		return nil, err
 	}
 	return pkgs[0], nil
+}
+
+// loadErrors reports a failure ANYWHERE in the import graph, not only in the
+// notebook package. A dependency that fails to load leaves the notebook package
+// looking clean while SSA drops it as ill-typed, and every analysis built on it
+// then finds no cells: purity silently says impure, and the wasm and wasip1
+// gates named every cell as a blocker, a portability verdict made from no
+// analysis. The common cause is version skew: a `go` on PATH newer than the Go
+// this CLI was built with lists a standard library its go/types can't read.
+func loadErrors(root *packages.Package) error {
+	var first error
+	var where string
+	n := 0
+	packages.Visit([]*packages.Package{root}, nil, func(p *packages.Package) {
+		for _, e := range p.Errors {
+			if n == 0 {
+				first, where = e, p.PkgPath
+			}
+			n++
+		}
+	})
+	if n == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("loading %s for analysis: %d error(s), first in %s: %v", root.PkgPath, n, where, first)
+	if strings.Contains(first.Error(), "requires newer Go version") {
+		msg += fmt.Sprintf(" (the go command on PATH is newer than %s, which built this notebook CLI; "+
+			"put a go matching the CLI first on PATH)", runtime.Version())
+	}
+	return errors.New(msg)
 }
 
 // reachesImpure reports whether fn transitively calls any impure function.
