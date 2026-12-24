@@ -51,6 +51,16 @@ var nonPortablePackages = map[string]bool{
 // the safe default (false — not provably portable). Requires a package loaded
 // with full dependency source (use [LoadForPurity]).
 func WASMability(pkg *packages.Package, g *graph.Graph) {
+	for id, reached := range cellsReaching(pkg, g, isNonPortable) {
+		g.Cells[id].WASMable = !reached
+	}
+}
+
+// cellsReaching builds the package's SSA and CHA call graph once and reports,
+// for every cell whose SSA function is found, whether it transitively reaches a
+// function the predicate flags. A cell whose function can't be found is absent
+// from the map; callers treat absence as "not provably portable".
+func cellsReaching(pkg *packages.Package, g *graph.Graph, flag func(*ssa.Function) bool) map[graph.CellID]bool {
 	prog, ssaPkgs := ssautil.AllPackages([]*packages.Package{pkg}, ssa.InstantiateGenerics)
 	prog.Build()
 
@@ -61,18 +71,50 @@ func WASMability(pkg *packages.Package, g *graph.Graph) {
 			break
 		}
 	}
+	out := make(map[graph.CellID]bool)
 	if nbPkg == nil {
-		return
+		return out
 	}
-
 	cg := cha.CallGraph(prog)
-	for id, cell := range g.Cells {
-		fn := nbPkg.Func(string(id))
-		if fn == nil {
-			continue
+	for id := range g.Cells {
+		if fn := nbPkg.Func(string(id)); fn != nil {
+			out[id] = reaches(cg, fn, flag)
 		}
-		cell.WASMable = !reaches(cg, fn, isNonPortable)
 	}
+	return out
+}
+
+// nonWASIPackages are the packages whose use makes a cell unable to run under
+// GOOS=wasip1 (#255). It is a DIFFERENT set from the browser's: WASI has a
+// filesystem (preopened directories), clocks and randomness, so os is fine, but
+// it has no sockets and no processes. cgo can't target wasm at all, which the
+// build itself surfaces.
+var nonWASIPackages = map[string]bool{
+	"net":      true,
+	"net/http": true,
+	"os/exec":  true,
+}
+
+func isNonWASI(fn *ssa.Function) bool {
+	if fn.Pkg == nil || fn.Pkg.Pkg == nil {
+		return false
+	}
+	return nonWASIPackages[fn.Pkg.Pkg.Path()]
+}
+
+// NotebookWASIable reports whether every runnable cell can run under
+// GOOS=wasip1, from the call graph, returning the cells that can't (in graph
+// order) so the caller can name them. A cell whose SSA function can't be found
+// is a blocker: not provably portable, the same safe default as WASMability.
+// Requires a package loaded with full dependency source ([LoadForPurity]).
+func NotebookWASIable(pkg *packages.Package, g *graph.Graph) (ok bool, blockers []graph.CellID) {
+	reached := cellsReaching(pkg, g, isNonWASI)
+	for _, id := range g.Order {
+		if r, found := reached[id]; !found || r {
+			blockers = append(blockers, id)
+		}
+	}
+	return len(blockers) == 0, blockers
 }
 
 // isNonPortable reports whether an SSA function belongs to a package that can't

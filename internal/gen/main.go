@@ -260,6 +260,14 @@ func mainBody(alias string) string {
 	flag.Var(&sets, "set", "override a leaf: --set leaf=value (repeatable)")
 	flag.Parse()
 
+	// A wasip1 build is the native target compiled for WASI (#255). WASI has no
+	// sockets, so serve mode can't work there; say so instead of failing later
+	// with an unrelated error (opening the head file without a preopened dir).
+	if runtime.GOOS == "wasip1" && !*headless && !*asJSON {
+		fmt.Fprintln(os.Stderr, "notebook: this is a wasip1 build; WASI has no sockets, so it runs batch only: pass --headless or --json")
+		os.Exit(2)
+	}
+
 	// headSpecified reports whether --head was passed explicitly, distinct from the
 	// flag merely holding its default; it selects head persistence by mode below.
 	headSpecified := false

@@ -45,8 +45,8 @@ Compiles the notebook. Flags:
 
 | Flag | Meaning |
 |------|---------|
-| `-o <path>` | output path (a binary, or a directory for `--target=wasm`) |
-| `-target native\|wasm` | native binary (default) or a self-contained WASM host directory |
+| `-o <path>` | output path (a binary, a directory for `--target=wasm`, a `.wasm` file for `--target=wasip1`) |
+| `-target native\|wasm\|wasip1` | native binary (default), a self-contained browser host directory, or a batch-only WASI module |
 | `--showcase` | (wasm) lead with the dependency graph open — for gallery demos |
 | `--timing` | print codegen + compile wall time |
 
@@ -67,6 +67,8 @@ A native binary you built is itself runnable, with its own flags:
 | `--set leaf=value` | override an input by its result name; repeatable |
 | `--addr` | listen address when serving |
 | `--head <file>` | where slider positions persist between runs |
+| `--serial` | run cells one at a time instead of fanning sibling cells out to goroutines |
+| `--token` | require an access token on the served endpoints (see [ports](reference-ports.html)) |
 
 `--set` names the input by its **result name** — the same name that is the edge in the graph. `--set c=100` sets the cell whose result is `c`.
 
@@ -86,6 +88,17 @@ A `--json` run prints the final values (and a provenance record):
 
 Keys under `values` are result names, so a downstream tool reads `f` the same way a cell wired to `f` does.
 
+### Watching the scheduler
+
+Cells that don't depend on each other sit on the same level of the graph, and the scheduler runs each level's cells concurrently, one goroutine apiece. Set `NOTEBOOK_STATS=1` and a headless run prints one line on **stderr** after it finishes (stdout is untouched, so `--json` output stays clean):
+
+```bash
+NOTEBOOK_STATS=1 ./ensemble --json >/dev/null
+{"event":"stats","gomaxprocs":14,"peakInFlight":8,"serial":false,"wallMs":110}
+```
+
+`peakInFlight` is the most cells that were running at the same moment. It counts **concurrency, not parallelism**: a cell is in flight from when it starts until it returns, whether or not it has a core. Natively the eight sibling cells of [ensemble](https://github.com/scttfrdmn/go-notebook/tree/main/examples/ensemble) read 8 even at `GOMAXPROCS=1`; what changes is the wall time (110 ms on 14 cores, about 800 ms on one, measured on an M4 Pro). `--serial` reads 1 with identical output. To see parallelism, compare `wallMs` across `GOMAXPROCS` values, not `peakInFlight`.
+
 ## One file, three topologies
 
 The same notebook file compiles three ways, differing only in the compiler target:
@@ -94,6 +107,15 @@ The same notebook file compiles three ways, differing only in the compiler targe
 - **Headless (batch):** the native binary with `--headless --json` → run once, emit values; `scp` it to a cluster and `sbatch` it.
 - **Served (HTTP):** `run`, or the native binary serving → a live page backed by the process.
 
+A fourth target is a variant of headless rather than a new topology: `build -target=wasip1` compiles the **same** native main for `GOOS=wasip1 GOARCH=wasm`, one `.wasm` module that any WASI runtime runs. It is batch only. WASI has no sockets, so the module can't serve, and started without `--headless` or `--json` it says so and exits 2:
+
+```bash
+go tool notebook build -target=wasip1 -o ensemble.wasm ./examples/ensemble
+wazero run ensemble.wasm --json --set n=300      # or: wasmtime run ensemble.wasm --json --set n=300
+```
+
+On a stock WASI runtime the module has one thread, so sibling cells take turns (`peakInFlight` 1). The values are the ones the native binary prints, bit for bit, as long as the cells' arithmetic doesn't depend on FMA fusion; see the note on [ensemble](https://github.com/scttfrdmn/go-notebook/tree/main/examples/ensemble) for how a notebook guarantees that.
+
 (These are three **build targets**. The design doc counts topologies on a different axis — a *toolchain × compute* 2×2 (local/local, local/remote, remote/remote, remote/browser) — so it says "four." Same system, two framings: three ways to compile the file, four places the compiler and the compute can sit. See [the design](design.html) for the 2×2.)
 
 ## The WASM portability gate
@@ -101,6 +123,8 @@ The same notebook file compiles three ways, differing only in the compiler targe
 A notebook compiles to the browser only if **no cell's call graph reaches `net`, `os`, or cgo** — there is no browser equivalent. The toolchain derives this from the graph; you do not annotate it. `build -target=wasm` refuses a notebook that isn't portable and names the offending cells.
 
 A common false positive: a cell that calls `fmt` on a number is flagged, because `fmt` transitively reaches `os`. The fix is to keep `fmt` in a `Render()` method (not a cell) — see [rendering](reference-rendering.html) — or use `strconv` in the cell body.
+
+`build -target=wasip1` has a gate of its own, derived the same way from the call graph, and it is a **different** rule: WASI has a filesystem, clocks and randomness, so `os` is allowed, but it has no sockets and no processes, so a cell that reaches `net`, `net/http` or `os/exec` is refused, by name. A notebook that reads a file can't go to the browser but can go to WASI; one that fetches over HTTP can go to neither.
 
 ## Provenance
 

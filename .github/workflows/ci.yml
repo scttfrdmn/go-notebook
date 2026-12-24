@@ -45,6 +45,15 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # The wasip1 end-to-end test (cmd/notebook/wasi_test.go) runs the built
+      # module under a WASI runtime. It skips when none is on PATH, which in CI
+      # would be a green that proved nothing, so CI installs wazero and sets
+      # NOTEBOOK_REQUIRE_WASI to turn a missing runtime into a failure.
+      - name: WASI runtime (wazero)
+        run: |
+          go install github.com/tetratelabs/wazero/cmd/wazero@v1.12.0
+          echo "NOTEBOOK_REQUIRE_WASI=1" >> "$GITHUB_ENV"
+
       - name: go test -race + coverage
         run: go test -race -coverprofile=coverage.out ./...
 
@@ -52,12 +61,13 @@ jobs:
       # above never compiles or runs it. Without this lane a bug in the wasm
       # write path — like the grip-drag array coercion that shipped silently
       # broken (#91) — passes CI green. Run the js,wasm tests under Node using
-      # the toolchain's exec shim.
+      # the toolchain's exec shim. examples/ensemble rides along: its golden
+      # fingerprint must hold in the browser's arithmetic too (#257).
       - name: go test (js,wasm) under Node
         run: |
           GOROOT=$(go env GOROOT)
           PATH="$GOROOT/lib/wasm:$GOROOT/misc/wasm:$PATH" \
-            GOOS=js GOARCH=wasm go test ./engine/wasm/...
+            GOOS=js GOARCH=wasm go test ./engine/wasm/... ./examples/ensemble/
 
       # Drive the JS client (client/notebook.js) against a REAL built wasm notebook
       # under Node — the end-to-end anti-pass that the js,wasm go test lane above
@@ -107,6 +117,31 @@ jobs:
       # golangci-lint runs in its own workflow (.github/workflows/lint.yml) so it
       # has a dedicated live badge — the honest replacement for the retired Go
       # Report Card.
+
+  # The floating-point lane. examples/ensemble pins its output bits with a
+  # golden fingerprint and claims they are the same on every target, by wrapping
+  # every product in float64() so no x*y+z can be fused into an FMA (#257). The
+  # amd64 lanes above can't test that claim: amd64 doesn't fuse, so an unwrapped
+  # product passes there. arm64 does fuse, so this is the lane where the golden
+  # test can actually go red, and the wasip1 test compares a fusing native build
+  # against a non-fusing wasm one.
+  fma-arm64:
+    name: fma (linux/arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: WASI runtime (wazero)
+        run: go install github.com/tetratelabs/wazero/cmd/wazero@v1.12.0
+      - name: ensemble golden + wasip1 vs native
+        env:
+          NOTEBOOK_REQUIRE_WASI: "1"
+        run: |
+          go test ./examples/ensemble/
+          go test -run 'TestWASIEnsembleMatchesNative' -v ./cmd/notebook/
 
   # govulncheck scans dependencies AND the standard library against the Go
   # vulnerability database (golang.org/x/vuln). Its own job so a vuln is a

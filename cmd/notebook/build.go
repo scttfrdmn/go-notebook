@@ -22,8 +22,8 @@ import (
 func cmdBuild(args []string) int {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	out := fs.String("o", "", "output path (binary, or a directory for --target=wasm)")
-	target := fs.String("target", "native", "build target: native | wasm")
+	out := fs.String("o", "", "output path (binary, a directory for --target=wasm, a .wasm file for --target=wasip1)")
+	target := fs.String("target", "native", "build target: native | wasm | wasip1")
 	timing := fs.Bool("timing", false, "print codegen + build wall time")
 	showcase := fs.Bool("showcase", false, "(wasm) lead with the dependency graph open, for gallery demos")
 	if err := fs.Parse(args); err != nil {
@@ -60,8 +60,15 @@ func cmdBuild(args []string) int {
 		return 1
 	}
 
-	if *target == "wasm" {
+	switch *target {
+	case "native":
+	case "wasm":
 		return buildWASM(res, moduleRoot, *out, *timing, *showcase)
+	case "wasip1":
+		return buildWASI(res, moduleRoot, *out)
+	default:
+		fmt.Fprintf(os.Stderr, "notebook build: unknown --target %q (want native, wasm or wasip1)\n", *target)
+		return 2
 	}
 
 	genStart := time.Now()
@@ -118,4 +125,50 @@ func findModuleRoot(dir string) (string, error) {
 		}
 		abs = parent
 	}
+}
+
+// buildWASI builds the NATIVE target (the same generated main: --headless,
+// --json, --set, --serial) for GOOS=wasip1 GOARCH=wasm, as one WASI module
+// (#255). Gated on a portability rule of its own, derived from the call graph:
+// WASI allows the filesystem but has no sockets or processes. The module runs
+// batch only, since serving needs sockets; the generated main says so if it is
+// started without --headless/--json.
+func buildWASI(res analyze.Analysis, moduleRoot, out string) int {
+	pkg, err := analyze.LoadForPurity(res.Package.Dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "notebook build: %v\n", err)
+		return 1
+	}
+	if ok, blockers := analyze.NotebookWASIable(pkg, res.Graph); !ok {
+		fmt.Fprintf(os.Stderr, "notebook build --target=wasip1: %q can't run under WASI.\n", res.Package.Name)
+		fmt.Fprintf(os.Stderr, "  These cells transitively touch net or os/exec, which WASI doesn't have:\n    %v\n", blockers)
+		return 1
+	}
+	overlay, err := gen.Build(res.Graph, res.Package, moduleRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "notebook build: codegen: %v\n", err)
+		return 1
+	}
+	defer overlay.Cleanup()
+
+	outPath := out
+	if outPath == "" {
+		outPath = "./" + res.Package.Name + ".wasm"
+	}
+	absOut, err := filepath.Abs(outPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "notebook build: %v\n", err)
+		return 1
+	}
+	cmd := exec.Command("go", "build", "-overlay="+overlay.JSONPath, "-o", absOut, overlay.MainDir)
+	cmd.Dir = moduleRoot
+	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "notebook build: go build: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "built %s (wasip1; batch only: run with --headless or --json)\n", absOut)
+	return 0
 }
