@@ -30,8 +30,8 @@
 //     serial loop everywhere. Native is faster than this browser tab because
 //     native code is faster, not because of threads. Turn the step count up and
 //     watch the tab work. The parallel dividend needs coarser units of work:
-//     gpulife puts it on the GPU, and independent heavy cells get it from the
-//     scheduler.
+//     gpulife puts it on the GPU, and ensemble gets it from the scheduler by
+//     running eight whole simulations as eight independent cells.
 
 package turing
 

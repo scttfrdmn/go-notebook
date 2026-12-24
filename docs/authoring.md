@@ -234,4 +234,4 @@ I/O.
 
 - [The paper](paper.html) — the system, end to end, and why it is shaped this way.
 - [The design](design.html) — the full design record.
-- The [`examples/` directory](https://github.com/scttfrdmn/go-notebook/tree/main/examples) — 44 notebooks on GitHub, from an M/M/c queue to a Simpson's-paradox table; read them as Go.
+- The [`examples/` directory](https://github.com/scttfrdmn/go-notebook/tree/main/examples) — 45 notebooks on GitHub, from an M/M/c queue to a Simpson's-paradox table; read them as Go.
