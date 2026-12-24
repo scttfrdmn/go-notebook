@@ -20,14 +20,18 @@
 //     re-runs from the seeded soup, exactly; there is no accumulating state to
 //     rewind, the same reason bayes can scrub backward.
 //
-//   - **The honest WASM caveat, as the exhibit.** Each step updates every cell of
-//     the grid from its neighbours — embarrassingly parallel, the textbook case
-//     for the scheduler's goroutine fan-out. Built natively, that fan-out is real
-//     and the sweep is fast. Built to WASM for this page, GOOS=js is single-
-//     threaded, so the steps run serially and a big grid repaints slowly. Same
-//     file, same code; the parallel dividend is present on a cluster and absent in
-//     the tab. The project says this caveat out loud instead of hiding it, and
-//     here you can feel it: turn the step count up and watch the browser work.
+//   - **Parallel in principle, serial in fact, and why.** Each step updates every
+//     cell of the grid from its neighbours: embarrassingly parallel on paper. But
+//     the notebook's scheduler runs independent SIBLING cells concurrently, and
+//     this whole simulation is one cell, so it gets nothing from that. Splitting
+//     a step's rows across goroutines doesn't pay either: at 96×96 one step is
+//     ~25 µs of work, and synchronising every step costs about what it saves
+//     (measured, #252: no gain at 4 cores, slower at 8). So step is a plain
+//     serial loop everywhere. Native is faster than this browser tab because
+//     native code is faster, not because of threads. Turn the step count up and
+//     watch the tab work. The parallel dividend needs coarser units of work:
+//     gpulife puts it on the GPU, and independent heavy cells get it from the
+//     scheduler.
 
 package turing
 
@@ -59,7 +63,7 @@ func killMilli() (k int) { return 57 }
 
 // Steps to simulate. The horizon and the scrub axis — drag up to develop the
 // pattern further, down to rewind to the soup. Also the WASM-cost knob: each step
-// is a full-grid update, serial in the browser, parallel on a cluster.
+// is a full-grid update, a serial loop (see the package doc for why).
 //
 //notebook:slider min=500 max=8000 step=500
 func steps() (n int) { return 6000 }
@@ -104,11 +108,10 @@ func intro() (md Markdown) {
 Gray-Scott parameter plane — spots, stripes, mazes, coral — and scrub **steps** to
 watch a pattern grow out of a seeded soup.
 
-The grid update is embarrassingly parallel: every cell from its neighbours, the
-textbook case for the goroutine fan-out. Built for a cluster, that fan-out is real.
-Built for this browser tab, ` + "`GOOS=js`" + ` is single-threaded and the steps run
-serially — turn the step count up and you can feel it. Same file; the parallel
-dividend is present natively and absent here, and the project says so out loud.`
+The grid update looks embarrassingly parallel — every cell from its neighbours — but
+it runs as a plain serial loop, natively too. At this grid size one step is a few
+tens of microseconds of work, too little to split across cores profitably (measured:
+no gain at 4 cores). Turn the step count up and you can feel the browser work.`
 }
 
 // ===========================================================================
@@ -125,7 +128,7 @@ const (
 
 // simulate runs n Gray-Scott steps on a grid×grid field seeded with U=1 everywhere
 // and a small central square of V, then returns the V concentration field. Serial
-// by construction here — the per-cell update is where a native build would fan out.
+// by construction: the steps are sequential, and each step is a serial loop.
 func simulate(feed, kill float64, n int) Field {
 	u := make([]float64, grid*grid)
 	v := make([]float64, grid*grid)
@@ -151,9 +154,9 @@ func simulate(feed, kill float64, n int) Field {
 }
 
 // step advances every cell one Gray-Scott timestep, writing into (outU, outV). The
-// Laplacian is a 3×3 stencil on a toroidal (wrap-around) grid. This loop is the
-// parallel kernel: each output cell depends only on the OLD field, so on a native
-// build the rows fan out across cores; under GOOS=js it runs serially.
+// Laplacian is a 3×3 stencil on a toroidal (wrap-around) grid. Each output cell
+// depends only on the OLD field, so the rows COULD be split across goroutines; at
+// this grid size that costs about what it saves (#252), so this is a serial loop.
 func step(u, v, outU, outV []float64, feed, kill float64) {
 	for y := 0; y < grid; y++ {
 		ym := ((y - 1) + grid) % grid
