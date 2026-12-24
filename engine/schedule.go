@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Runtime executes the notebook's dependency graph reactively. It owns the head
@@ -69,7 +70,35 @@ type Runtime struct {
 	// finals holds the most recent committed value of every symbol, for
 	// headless --json output. Guarded by vmu.
 	finals map[Symbol]any
+	// inFlight counts cell bodies executing right now; peakInFlight is its
+	// high-water mark over the runtime's life. See [Runtime.PeakInFlight].
+	inFlight, peakInFlight atomic.Int64
 }
+
+// PeakInFlight reports the most cell bodies that were executing at the same
+// moment, over this runtime's life. It is how a run proves it reached the
+// scheduler's concurrency: equal output can't tell a parallel run from a
+// serialised one, but this can. It reads 1 under --serial (cells run one at a
+// time) and for any graph without independent cells.
+//
+// It measures CONCURRENCY, not parallelism: started-but-unfinished bodies. With
+// GOMAXPROCS=1 and preemption, goroutines can interleave and push it above 1
+// without two bodies ever running at the same instant. Read it alongside
+// GOMAXPROCS and wall time; the speedup is the parallelism evidence.
+func (r *Runtime) PeakInFlight() int { return int(r.peakInFlight.Load()) }
+
+// enterCell and exitCell bracket one cell body's execution for PeakInFlight.
+func (r *Runtime) enterCell() {
+	n := r.inFlight.Add(1)
+	for {
+		p := r.peakInFlight.Load()
+		if n <= p || r.peakInFlight.CompareAndSwap(p, n) {
+			return
+		}
+	}
+}
+
+func (r *Runtime) exitCell() { r.inFlight.Add(-1) }
 
 // Config describes the static graph shape the runtime executes. It is derived
 // from the notebook graph (by the caller) and is independent of go/types — the
@@ -535,6 +564,8 @@ func (r *Runtime) runLevel(ctx context.Context, epoch Epoch, level []CellID, val
 // on that node, never process death.
 func (r *Runtime) runNode(ctx context.Context, node Node, in Inputs) (res levelResult) {
 	res.id = node.ID()
+	r.enterCell()
+	defer r.exitCell()
 	defer func() {
 		if p := recover(); p != nil {
 			res.out = nil
