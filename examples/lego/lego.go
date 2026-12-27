@@ -320,6 +320,11 @@ func fetchCSV(url string) ([]map[string]string, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	// An error page is not data: GitHub's raw host answers a burst with an HTML
+	// 503, which the CSV reader would otherwise try to parse (#264).
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("lego: fetching %s: %s", url, resp.Status)
+	}
 
 	rec, err := csv.NewReader(resp.Body).ReadAll()
 	if err != nil || len(rec) < 2 {

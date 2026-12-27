@@ -86,6 +86,10 @@ func applyLoop(base string) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("subscribe: %s (does the notebook need --token?)", resp.Status)
+		return
+	}
 
 	applyRe := regexp.MustCompile(`APPLY light=(\w+) bright=(\d+) heat=(\w+)`)
 	last := ""

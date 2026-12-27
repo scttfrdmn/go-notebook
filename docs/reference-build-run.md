@@ -88,6 +88,32 @@ A `--json` run prints the final values (and a provenance record):
 
 Keys under `values` are result names, so a downstream tool reads `f` the same way a cell wired to `f` does.
 
+### When a cell fails
+
+A cell that returns an error fails a headless run. Each failed cell is named on stderr, and the process **exits 1**, so a scheduler or a pipeline sees the failure. With `--json`, the output gains an `errors` object, cell to message:
+
+```bash
+./errorcell --json --set c=4      # negative discriminant: roots has no real solution
+notebook: cell roots failed: negative discriminant: no real roots
+```
+
+```json
+{
+  "provenance": {"sourceHash":"…","commit":"…","dirty":false,"builtAt":"…","goVersion":"go1.27.5"},
+  "values": {
+    "a": 1,
+    "b": 0,
+    "c": 4,
+    "d": -16
+  },
+  "errors": {"roots":"negative discriminant: no real roots"}
+}
+```
+
+Cells that don't depend on the failure keep their values (`d` above). Cells downstream of it are blocked: they have no value and aren't listed, because the failure that blocked them is. A run with no failures has no `errors` key at all and exits 0.
+
+A saved head (`--head`, or the `notebook-head.json` a served run keeps) is retyped when it loads, through the same coercion `--set` uses. A saved value that no longer fits its leaf, because the leaf was renamed or its type changed, is ignored with a note on stderr, and that leaf starts from its source default.
+
 ### Watching the scheduler
 
 Cells that don't depend on each other sit on the same level of the graph, and the scheduler runs each level's cells concurrently, one goroutine apiece. Set `NOTEBOOK_STATS=1` and a headless run prints one line on **stderr** after it finishes (stdout is untouched, so `--json` output stays clean):

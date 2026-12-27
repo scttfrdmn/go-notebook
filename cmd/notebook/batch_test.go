@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -159,15 +160,20 @@ func TestLeafPropertyEndToEnd(t *testing.T) {
 // same CoerceWire path as the browser, so a COMPOSITE leaf (a Multi[Theme]'s
 // selection, a JSON array) can be set from the CLI. The old string-only parser
 // stored the raw string for such a leaf and was silently inert. Verified by
-// consequence: restricting lego's themes to ["City"] cuts the downstream row set.
+// consequence: restricting the themes to ["City"] cuts the downstream row set
+// from 5 to exactly the 2 City items.
+//
+// It runs on testdata/composite, lego's leaf shape with the data in memory. It
+// used to run on lego itself, whose CSV fetch failed now and then, and a
+// failed fetch read as a failed --set (#263).
 func TestBatchSetCompositeLeaf(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a binary; skipped in -short mode")
 	}
 	root := repoRoot(t)
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "legonb")
-	if code := cmdBuild([]string{"-o", bin, filepath.Join(root, "examples", "lego")}); code != 0 {
+	bin := filepath.Join(tmp, "compositenb")
+	if code := cmdBuild([]string{"-o", bin, filepath.Join(root, "cmd", "notebook", "testdata", "composite")}); code != 0 {
 		t.Fatalf("build returned %d", code)
 	}
 
@@ -184,13 +190,11 @@ func TestBatchSetCompositeLeaf(t *testing.T) {
 		return len(rows)
 	}
 
-	base := rowsLen()
-	city := rowsLen(`themes=["City"]`)
-	if city == 0 {
-		t.Fatal("setting the Multi[Theme] leaf produced no rows — the composite --set did not flow")
+	if base := rowsLen(); base != 5 {
+		t.Fatalf("unfiltered rows = %d, want all 5 items", base)
 	}
-	if city >= base {
-		t.Errorf("themes=[\"City\"] rows=%d not fewer than unfiltered rows=%d — the composite leaf was inert", city, base)
+	if city := rowsLen(`themes=["City"]`); city != 2 {
+		t.Errorf("themes=[\"City\"] rows = %d, want the 2 City items: the composite --set did not flow (5 = inert)", city)
 	}
 }
 
@@ -350,8 +354,89 @@ func TestBatchIgnoresStrayHeadInCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("explicit --head run: %v", err)
 	}
-	if got := fmt.Sprint(jsonValues(t, out)["c"]); got != "200" {
+	vals := jsonValues(t, out)
+	if got := fmt.Sprint(vals["c"]); got != "200" {
 		t.Errorf("explicit --head should apply the named head in batch: c=%v, want 200", got)
+	}
+	// And the restored value must reach the cells downstream of it. Checking c
+	// alone passed while c came back from JSON as a float64 and every int
+	// consumer panicked (#265). cost = c × price ≈ 200 × 1.006.
+	if cost, _ := vals["cost"].(float64); cost < 200 || cost > 202 {
+		t.Errorf("cost = %v, want ~201.2: the restored c did not flow downstream", vals["cost"])
+	}
+}
+
+// TestBatchFailedCellFailsRun is #264: a headless run whose cell fails must not
+// look like a success. errorcell's roots fails on a negative discriminant
+// (--set c=4). The run must exit 1, name the cell on stderr, and list it under
+// "errors", while the cells that didn't fail keep their values. A clean run has
+// no "errors" key at all, so successful output is unchanged.
+func TestBatchFailedCellFailsRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary; skipped in -short mode")
+	}
+	bin := filepath.Join(t.TempDir(), "errnb")
+	if code := cmdBuild([]string{"-o", bin, filepath.Join(repoRoot(t), "examples", "minimal", "errorcell")}); code != 0 {
+		t.Fatalf("build returned %d", code)
+	}
+
+	clean, err := exec.Command(bin, "--json").Output()
+	if err != nil {
+		t.Fatalf("clean run: %v", err)
+	}
+	if strings.Contains(string(clean), `"errors"`) {
+		t.Errorf("a run with no failures must not carry an errors key:\n%s", clean)
+	}
+
+	cmd := exec.Command(bin, "--json", "--set", "c=4")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("a failed cell must exit 1, got %v", err)
+	}
+	if !strings.Contains(stderr.String(), "cell roots failed") {
+		t.Errorf("stderr should name the failed cell; got:\n%s", stderr.String())
+	}
+	var doc struct {
+		Values map[string]any    `json:"values"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("--json output on failure is not valid JSON: %v\n%s", err, out)
+	}
+	if _, ok := doc.Errors["roots"]; !ok || len(doc.Errors) != 1 {
+		t.Errorf("errors = %v, want exactly roots", doc.Errors)
+	}
+	if d, _ := doc.Values["d"].(float64); d != -16 {
+		t.Errorf("d = %v, want -16: cells upstream of the failure keep their values", doc.Values["d"])
+	}
+}
+
+// TestBatchRestoredCompositeSelection is the other half of #265: a saved
+// multi-select comes back from JSON as []any, not []string, and Reconcile's
+// type check missed it, so the selection silently reset to the default on
+// restart. Restored through the coercer, the saved ["City"] must select 2 rows.
+func TestBatchRestoredCompositeSelection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary; skipped in -short mode")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "compositenb")
+	if code := cmdBuild([]string{"-o", bin, filepath.Join(repoRoot(t), "cmd", "notebook", "testdata", "composite")}); code != 0 {
+		t.Fatalf("build returned %d", code)
+	}
+	head := filepath.Join(tmp, "head.json")
+	if err := os.WriteFile(head, []byte(`{"themes":["City"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "--json", "--head", head).Output()
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if rows, _ := jsonValues(t, out)["rows"].([]any); len(rows) != 2 {
+		t.Errorf("restored themes=[City] selected %d rows, want 2 (5 = the selection reset to the default)", len(rows))
 	}
 }
 

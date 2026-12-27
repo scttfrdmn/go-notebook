@@ -304,6 +304,14 @@ func mainBody(alias string) string {
 		if err != nil {
 			log.Fatalf("open head: %v", err)
 		}
+		// The file is JSON, so its values come back untyped (an int leaf as
+		// float64). Retype them through the same coercer as --set and /set, or a
+		// restart feeds cells the wrong dynamic type (#265).
+		for _, err := range head.Restore(func(leaf engine.LeafID, raw any) (any, error) {
+			return coerceLeafValue(string(leaf), raw)
+		}) {
+			fmt.Fprintf(os.Stderr, "notebook: ignoring a saved value in %s (%v); using the source default\n", *headPath, err)
+		}
 	}
 
 	rt := engine.NewRuntime(engine.Config{
@@ -335,8 +343,20 @@ func mainBody(alias string) string {
 
 	if *headless || *asJSON {
 		rt.RunAll(ctx)
+		// A failed cell fails the run (#264): it is named on stderr, listed under
+		// "errors" in --json, and the exit status is 1. Cells it blocked have no
+		// value and are not listed; the failure that blocked them is.
+		failed := rt.Errors()
 		if *asJSON {
-			printJSON(` + alias + `.NotebookProvenance, rt.Finals())
+			printJSON(` + alias + `.NotebookProvenance, rt.Finals(), failed)
+		}
+		failedIDs := make([]string, 0, len(failed))
+		for id := range failed {
+			failedIDs = append(failedIDs, string(id))
+		}
+		sort.Strings(failedIDs)
+		for _, id := range failedIDs {
+			fmt.Fprintf(os.Stderr, "notebook: cell %s failed: %s\n", id, failed[engine.CellID(id)])
 		}
 		// NOTEBOOK_STATS=1 adds one JSON line on STDERR (stdout's --json stays
 		// byte-identical): the scheduler's peak cells-in-flight, with the
@@ -351,6 +371,9 @@ func mainBody(alias string) string {
 				"wallMs":       time.Since(start).Milliseconds(),
 			})
 			fmt.Fprintln(os.Stderr, string(stats))
+		}
+		if len(failed) > 0 {
+			os.Exit(1)
 		}
 		return
 	}
@@ -423,8 +446,10 @@ func mainBody(alias string) string {
 // value is encoded independently — a value that does not marshal (a float
 // Inf/NaN, which JSON cannot represent) becomes its fmt string, so batch output
 // never fails wholesale on one exotic value (an unstable queue legitimately
-// produces an infinite wait).
-func printJSON(prov engine.Provenance, finals map[engine.Symbol]any) {
+// produces an infinite wait). A run with failed cells adds an "errors" object,
+// cell to message; a run without failures has no "errors" key at all, so its
+// output is byte-for-byte what it was before failures were reported.
+func printJSON(prov engine.Provenance, finals map[engine.Symbol]any, failed map[engine.CellID]string) {
 	keys := make([]string, 0, len(finals))
 	for k := range finals {
 		keys = append(keys, string(k))
@@ -447,7 +472,12 @@ func printJSON(prov engine.Provenance, finals map[engine.Symbol]any) {
 		}
 		fmt.Fprintf(os.Stdout, "    %s: %s%s\n", key, enc, comma)
 	}
-	os.Stdout.WriteString("  }\n}\n")
+	if len(failed) == 0 {
+		os.Stdout.WriteString("  }\n}\n")
+		return
+	}
+	errJSON, _ := json.Marshal(failed)
+	fmt.Fprintf(os.Stdout, "  },\n  \"errors\": %s\n}\n", errJSON)
 }
 
 // multiFlag collects repeated --set flags.

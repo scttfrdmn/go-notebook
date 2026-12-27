@@ -70,6 +70,9 @@ type Runtime struct {
 	// finals holds the most recent committed value of every symbol, for
 	// headless --json output. Guarded by vmu.
 	finals map[Symbol]any
+	// errs holds the message of every cell whose most recent run failed, for
+	// headless runs to report and exit non-zero on. Guarded by vmu.
+	errs map[CellID]string
 	// inFlight counts cell bodies executing right now; peakInFlight is its
 	// high-water mark over the runtime's life. See [Runtime.PeakInFlight].
 	inFlight, peakInFlight atomic.Int64
@@ -129,6 +132,7 @@ func NewRuntime(cfg Config, head *Head, cache Store) *Runtime {
 		versions:  make(map[Symbol]uint64),
 		lastVals:  make(map[Symbol]any),
 		finals:    make(map[Symbol]any),
+		errs:      make(map[CellID]string),
 		waves:     make(map[Epoch]context.CancelFunc),
 		lastEvent: make(map[CellID]Event),
 		serial:    cfg.Serial,
@@ -359,11 +363,13 @@ func (r *Runtime) runWave(parent context.Context, epoch Epoch, snap map[LeafID]a
 		for _, res := range results {
 			if res.blocked {
 				blocked[res.id] = true
+				r.recordError(res.id, "")
 				r.emit(Event{Epoch: epoch, Cell: res.id, State: StateBlocked})
 				continue
 			}
 			if res.err != nil {
 				blocked[res.id] = true
+				r.recordError(res.id, res.err.Error())
 				r.emit(Event{Epoch: epoch, Cell: res.id, State: StateError, Err: res.err.Error()})
 				continue
 			}
@@ -372,6 +378,7 @@ func (r *Runtime) runWave(parent context.Context, epoch Epoch, snap map[LeafID]a
 			}
 			r.bumpVersions(res.out)
 			r.recordFinals(res.out)
+			r.recordError(res.id, "")
 			r.emit(r.doneEvent(epoch, res))
 		}
 	}
@@ -397,6 +404,35 @@ func (r *Runtime) recordFinals(out Outputs) {
 	for k, v := range out {
 		r.finals[k] = v
 	}
+}
+
+// recordError sets (msg != "") or clears (msg == "") a cell's failure. A cell
+// is cleared when it succeeds and also when it is blocked: a blocked cell did
+// not run, so an error from an earlier wave would be stale, and the failure
+// that blocked it is reported on the upstream cell.
+func (r *Runtime) recordError(id CellID, msg string) {
+	r.vmu.Lock()
+	defer r.vmu.Unlock()
+	if msg == "" {
+		delete(r.errs, id)
+		return
+	}
+	r.errs[id] = msg
+}
+
+// Errors returns the cells whose most recent run failed, with each error's
+// message. Cells blocked by a failure are not listed; they have no value, and
+// the failure that blocked them is. A headless run uses this to report on
+// stderr and exit non-zero, since a batch job whose cell failed must not look
+// like a success (#264).
+func (r *Runtime) Errors() map[CellID]string {
+	r.vmu.Lock()
+	defer r.vmu.Unlock()
+	cp := make(map[CellID]string, len(r.errs))
+	for k, v := range r.errs {
+		cp[k] = v
+	}
+	return cp
 }
 
 // Finals returns a copy of the most recent committed value of every symbol,

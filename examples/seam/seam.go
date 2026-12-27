@@ -260,6 +260,9 @@ func fetchImage(url string) (Frame, error) {
 		return Frame{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Frame{}, fmt.Errorf("seam: fetching %s: %s", url, resp.Status)
+	}
 
 	src, err := jpeg.Decode(resp.Body)
 	if err != nil {
