@@ -91,6 +91,30 @@ func (h *Head) SetMany(vals map[LeafID]any) Epoch {
 	return h.epoch
 }
 
+// Restore retypes every restored value through coerce, the same chokepoint a
+// live edit goes through. A head file is JSON, so its values come back untyped:
+// an int leaf as float64, a multi-select's []string as []any. Fed to cells as
+// is, a restart panicked every int consumer and silently reset composite
+// selections (#265). A value coerce rejects (its leaf was renamed or retyped
+// since it was saved) is dropped, so that leaf falls back to its source
+// default, and its error is returned for the caller to report. Restore does not
+// bump the epoch or write the file: it runs once, before the first wave.
+func (h *Head) Restore(coerce func(LeafID, any) (any, error)) []error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var errs []error
+	for leaf, raw := range h.vals {
+		typed, err := coerce(leaf, raw)
+		if err != nil {
+			delete(h.vals, leaf)
+			errs = append(errs, err)
+			continue
+		}
+		h.vals[leaf] = typed
+	}
+	return errs
+}
+
 // Snapshot returns an immutable copy of the current leaf values together with
 // the epoch at which it was taken. A wave reads only from this copy, never from
 // the live map — the guarantee that makes propagation glitch-free.

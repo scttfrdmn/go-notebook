@@ -266,6 +266,9 @@ func fetchDaily(t Ticker) (Bars, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("no price data for %s: %s", t, resp.Status)
+	}
 
 	rec, err := csv.NewReader(resp.Body).ReadAll()
 	if err != nil || len(rec) < 2 {
