@@ -52,7 +52,8 @@ const (
 func clusterCount() (k int) { return 3 }
 
 // Seed for the initial centroid placement. Step it and watch the converged inertia
-// jump — that jump is the local-minimum problem. A leaf, not a global RNG.
+// jump — that jump is the local-minimum problem. A leaf, not a global RNG. Scrub it
+// before you drag: a dragged start is yours, and the seed no longer moves it (#268).
 //
 //notebook:slider min=1 max=40 step=1
 func seed() (s int) { return 3 }
@@ -64,8 +65,9 @@ func seed() (s int) { return 3 }
 func iterations() (steps int) { return 12 }
 
 // The initial centroids — a draggable leaf, seeded randomly from (k, seed). Drag one
-// and the whole clustering re-runs from your placement. When k or seed changes the
-// arity changes and the leaf reconciles to the fresh seeding.
+// and the whole clustering re-runs from your placement. When k changes the arity
+// changes and the leaf reconciles to the fresh seeding. A seed change keeps the
+// arity, so after a drag it keeps your placement too (#268).
 //
 //notebook:height=480
 func centroids(k int, s int) (init Draggable[Pt]) {
