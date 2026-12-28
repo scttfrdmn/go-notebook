@@ -84,7 +84,8 @@ A few specifics the table can't hold:
   hi float64)`; the client rounds to the step.
 - **What crosses the wire.** A saved selection arrives in `Reconcile` as a
   JSON-decoded value: a select as a `string`, a multi as `[]string`, a range as
-  `[]float64`, a draggable as a flat `[]float64` (`[x0,y0,x1,y1,…]`), a table as
+  `[]float64`, a draggable as a flat `[]float64` (`[x0,y0,x1,y1,…]`, in data
+  units — see [the grip contract](#draggable-grips--the-coordinate-contract)), a table as
   `[]map[string]any`. Type-assert it (see each example's `Reconcile`); if the
   assertion fails, return the fresh default — never keep a stale value.
 
@@ -110,6 +111,66 @@ A type with `Options()` becomes a chooser. If its editable `Value` is a single v
 type Pick struct{ Value string; All []string }
 func (p Pick) Options() []string { return p.All }
 ```
+
+## Draggable grips — the coordinate contract
+
+A draggable is drawn by a different cell's `Render`: the view emits one SVG
+element per leaf element, marked `data-grip="leaf:index"` (what `Ref.MarshalText`
+returns) with its position in `cx`/`cy`. The client cannot know where your plot
+sits in the SVG or what its axes mean, so the chart says so with one attribute,
+on the `<svg>` or any ancestor of the grips:
+
+```go
+// data-grip-frame="left top right bottom  xmin xmax ymin ymax"
+fmt.Fprintf(&b, `<svg viewBox="0 0 %g %g" data-grip-frame="%g %g %g %g %g %g %g %g">`,
+	w, h, pad, pad, w-pad, h-pad, xmin, xmax, ymin, ymax)
+```
+
+The first four numbers are the plot rectangle in viewBox units. The last four
+are the data values at its edges, with `ymin` at the **bottom** edge. With that,
+a drag works like this:
+
+1. The pointer goes to viewBox units through the SVG's own screen transform, so
+   CSS scaling and letterboxing don't matter.
+2. It goes from viewBox units to data units through the frame.
+3. On every move the client sends the leaf's **whole** point set as a flat
+   `[x0,y0,x1,y1,…]` in data units, in index order. The dragged grip is read from
+   the pointer; every other grip from its drawn `cx`/`cy`, through its frame.
+
+`Reconcile` therefore receives data units, which it pairs back into points. The
+rules a chart has to keep follow from step 3:
+
+- **Draw a grip for every element.** The set the client sends is the grips it
+  finds, so a chart that draws only some elements hands `Reconcile` a short
+  array. To hide one, keep the grip and add `display="none"`
+  ([`bayes`](https://github.com/scttfrdmn/go-notebook/tree/main/examples/bayes)
+  draws only the observations in use, and carries the rest hidden).
+- **A grip must read back as its element.** An undragged grip is sent back as
+  its `cx`/`cy` through the frame. If the chart draws it somewhere the frame
+  doesn't map back to its value, dragging one point moves the others.
+  In this repo, `internal/gripcheck.Check` asserts both rules from an example's
+  own test without a browser; every draggable example's `grip_contract_test.go`
+  uses it.
+- **Axes may follow the data.** A frame is per render, so a chart may rescale as
+  the drag changes the data
+  ([`lotka`](https://github.com/scttfrdmn/go-notebook/tree/main/examples/lotka)'s
+  phase portrait fits the orbit its dragged start point sets). The client reads a
+  drag in the frame of the render the user grabbed, frozen until release. If it
+  re-read each move through the latest frame, the axes would grow, the same
+  pointer position would mean a bigger value, and the point would run away.
+- **A constrained axis is the notebook's job.** The client always sends both
+  coordinates. A grip that should move only vertically (clt's population bars)
+  keeps its x in `Reconcile`.
+
+With no `data-grip-frame` the client falls back to the geometry it once
+hard-coded: a 40-unit pad over a 0..1 domain on both axes. It fits exactly one
+chart (curvefit's original), so don't rely on it; `gripcheck` rejects a grip
+without a frame.
+
+One open edge: a draggable whose default is a random draw keeps its dragged
+positions when the seed changes, because the arity, the only sameness test, is
+unchanged
+([#268](https://github.com/scttfrdmn/go-notebook/issues/268)).
 
 ## Reconcile — stateful widgets
 
