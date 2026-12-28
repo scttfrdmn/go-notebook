@@ -52,7 +52,8 @@ const (
 func clusterCount() (k int) { return 3 }
 
 // Seed for the initial centroid placement. Step it and watch the converged inertia
-// jump — that jump is the local-minimum problem. A leaf, not a global RNG.
+// jump — that jump is the local-minimum problem. A leaf, not a global RNG. Scrub it
+// before you drag: a dragged start is yours, and the seed no longer moves it (#268).
 //
 //notebook:slider min=1 max=40 step=1
 func seed() (s int) { return 3 }
@@ -64,8 +65,9 @@ func seed() (s int) { return 3 }
 func iterations() (steps int) { return 12 }
 
 // The initial centroids — a draggable leaf, seeded randomly from (k, seed). Drag one
-// and the whole clustering re-runs from your placement. When k or seed changes the
-// arity changes and the leaf reconciles to the fresh seeding.
+// and the whole clustering re-runs from your placement. When k changes the arity
+// changes and the leaf reconciles to the fresh seeding. A seed change keeps the
+// arity, so after a drag it keeps your placement too (#268).
 //
 //notebook:height=480
 func centroids(k int, s int) (init Draggable[Pt]) {
@@ -297,7 +299,7 @@ func (c Chart) Render() Rendered {
 	sy := func(v float64) float64 { return box - v/plane*box }
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, box, box)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, box, box, 0.0, 0.0, box, box, 0.0, plane, 0.0, plane)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, box, box)
 	fmt.Fprintf(&b, `<rect x="1" y="1" width="%.0f" height="%.0f" fill="none" stroke="#e7ebf0"/>`, box-2, box-2)
 
@@ -319,7 +321,7 @@ func (c Chart) Render() Rendered {
 	// draggable initial centroids as ringed grips
 	for _, g := range c.Grips {
 		ref, _ := g.Ref.MarshalText()
-		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="9" fill="none" stroke="#1b3a6b" stroke-width="2" `+
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="9" fill="none" pointer-events="all" stroke="#1b3a6b" stroke-width="2" `+
 			`stroke-dasharray="3 2" data-grip=%q style="cursor:grab"/>`, sx(g.At.X), sy(g.At.Y), string(ref))
 	}
 	fmt.Fprintf(&b, `<text x="12" y="24" font-family="sans-serif" font-size="12" fill="#1b3a6b">`+

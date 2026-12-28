@@ -338,7 +338,7 @@ func (c Chart) Render() Rendered {
 	sy := func(v float64) float64 { return h - pad - v*(h-2*pad) }
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, w, h)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, w, h, pad, pad, w-pad, h-pad, 0.0, 1.0, 0.0, 1.0)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, w, h)
 
 	path := func(pts []Pt, stroke, dash string, width float64) {

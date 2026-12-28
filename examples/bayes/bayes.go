@@ -3,7 +3,7 @@
 // Watching a posterior form.
 //
 // Bayesian linear regression, Bishop §3.3: the prior over weights collapses toward the
-// truth as observations arrive. Drag the slider to add data.
+// truth as observations arrive. Drag the slider to add data; drag the data points too.
 //
 // This notebook exists to answer a question the queue simulator raised. Bayesian
 // updating is LITERALLY CALLED updating — posterior_n = f(posterior_{n-1}, point_n).
@@ -44,6 +44,7 @@ package bayes
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -55,12 +56,13 @@ var truth = Weights{-0.3, 0.5}
 // ---------------------------------------------------------------------------
 
 // Random seed. Every stochastic cell takes this as an argument, so there is no
-// global RNG and no hidden state. Change it to redraw the world.
+// global RNG and no hidden state. Change it to redraw the world. One exception you
+// make yourself: dragging an observation pins all forty, and a new seed then
+// redraws the sampled lines but not the points (#268).
 func seed() (seed int64) { return 7 }
 
-// Observations, generated from the truth. (Meant to be draggable — drag a point and
-// the posterior moves — but the grips were never routable; see the note on
-// Chart.Render and #244.)
+// Observations, generated from the truth. Drag one and the posterior moves: the
+// dragged positions are the leaf's selection, this body only seeds them.
 func data(seed int64) (points Draggable[Pt]) {
 	r := Rand(seed | 1)
 	pts := make([]Pt, 40)
@@ -152,11 +154,14 @@ func dataSpace(points Draggable[Pt], n int, post Posterior, seed int64) (xspace 
 		c.Lines = append(c.Lines, [2]Pt{{-1, Weights(w).at(-1)}, {1, Weights(w).at(1)}})
 	}
 
+	// Every observation gets a grip, used or not: a drag sends the leaf's WHOLE
+	// point set back (docs/reference-controls.md), so a point that is not drawn
+	// must still be carried, or dragging point 0 at n=2 would hand Reconcile two
+	// points for a forty-point leaf. Points past n ride along hidden.
 	for i, p := range points.Value {
-		if i < n {
-			c.Grips = append(c.Grips, Handle{At: p, Ref: points.Grip(i)})
-		}
+		c.Grips = append(c.Grips, Handle{At: p, Ref: points.Grip(i)})
 	}
+	c.Shown = n
 	return c
 }
 
@@ -263,21 +268,70 @@ func (r *Rand) normal() float64 {
 type Pt struct{ X, Y float64 }
 type Cell struct{ X, Y, V float64 }
 
+// Draggable is a leaf you drag on a chart. Its identity is stamped by the
+// runtime through WithLeaf and rides with the value to the cell that draws the
+// grips (dataSpace), so that cell never writes the leaf's name.
 type Draggable[T any] struct {
 	Value []T
-	at    leafToken
+	leaf  string // stamped by the runtime via WithLeaf, never by the author
 }
 
-func (d Draggable[T]) Grip(i int) Ref { return Ref{leaf: d.at, index: i} }
+// WithLeaf is the runtime stamping seam (value semantics). The runtime calls it
+// when it materializes the leaf; a notebook calling it itself is a smell.
+func (d Draggable[T]) WithLeaf(sym string) Draggable[T] { d.leaf = sym; return d }
 
-type leafToken uint64
+// Grip is a typed reference to element i of this leaf.
+func (d Draggable[T]) Grip(i int) Ref { return Ref{Leaf: d.leaf, Index: i} }
+
+// Reconcile adopts the dragged positions. They arrive as a flat [x0,y0,x1,y1,…]
+// in data units (the chart's data-grip-frame tells the client the units). A
+// point dragged off the plot is pulled back to its edge: x stays in the basis's
+// domain, and an observation the reader cannot see must not move the posterior.
+func (d Draggable[T]) Reconcile(saved any) any {
+	flat, ok := saved.([]float64)
+	if !ok || len(flat) != 2*len(d.Value) {
+		return d // wrong shape: the seeded observations stand
+	}
+	out := make([]T, len(d.Value))
+	for i := range out {
+		p := Pt{X: clamp(flat[2*i], -1, 1), Y: clamp(flat[2*i+1], -1.5, 1.5)}
+		if v, ok := any(p).(T); ok {
+			out[i] = v
+		}
+	}
+	d.Value = out
+	return d
+}
+
+// WidgetView carries the draggable's live positions on the wire.
+func (d Draggable[T]) WidgetView() WidgetView { return WidgetView{Value: d.Value} }
+
+func clamp(v, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, v)) }
+
+// Ref is a reference to one draggable element. It marshals to "leaf:index", the
+// wire form the client parses to route a drag back to the right leaf element.
 type Ref struct {
-	leaf  leafToken
-	index int
+	Leaf  string
+	Index int
 }
+
+func (r Ref) MarshalText() ([]byte, error) {
+	return []byte(r.Leaf + ":" + strconv.Itoa(r.Index)), nil
+}
+
+// Handle is a declarative request: "draw a grip here; dragging it writes to that
+// leaf element." The renderer emits it; it cannot perform the write.
 type Handle struct {
 	At  Pt
 	Ref Ref
+}
+
+// WidgetView is a widget's state on the wire, matched structurally by the runtime.
+type WidgetView struct {
+	Value   any
+	Options []string
+	Lo, Hi  *float64
+	Max     *int
 }
 
 type Chart struct {
@@ -286,6 +340,7 @@ type Chart struct {
 	Field              []Cell   // density grid
 	Lines              [][2]Pt  // sampled regression lines
 	Grips              []Handle // draggable observations
+	Shown              int      // grips past this index are carried, not drawn
 	Cross              *Pt      // the truth
 }
 
@@ -295,7 +350,11 @@ func (c Chart) Render() Rendered {
 	sy := func(v float64) float64 { return h - pad - (v-c.YLo)/(c.YHi-c.YLo)*(h-2*pad) }
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, w, h)
+	// data-grip-frame: the plot rect in viewBox units and the data at its edges,
+	// so the client can turn a pointer position into an observation.
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" `+
+		`data-grip-frame="%g %g %g %g %g %g %g %g">`,
+		w, h, pad, pad, w-pad, h-pad, c.XLo, c.XHi, c.YLo, c.YHi)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, w, h)
 
 	if len(c.Field) > 0 {
@@ -314,15 +373,17 @@ func (c Chart) Render() Rendered {
 			`stroke="#0797b8" stroke-width="1.5" stroke-opacity="0.65"/>`,
 			sx(l[0].X), sy(l[0].Y), sx(l[1].X), sy(l[1].Y))
 	}
-	// Observations are drawn as plain markers, NOT as draggable grips (#244). They
-	// used to carry data-grip=%q of g.Ref, but Ref is the withdrawn grip-token
-	// shape (an unexported struct the runtime never stamps), so the attribute was
-	// unroutable garbage and the grab cursor promised a drag that never happened.
-	// Restoring real dragging needs WithLeaf + Ref.MarshalText + Reconcile and an
-	// agreed coordinate contract (#245) — verified by a browser drag, not markup.
-	for _, g := range c.Grips {
+	// Grips. data-grip = "leaf:index" routes a drag to the leaf element; the
+	// runtime stamped the leaf, Grip carries it, MarshalText renders it here.
+	for i, g := range c.Grips {
+		ref, _ := g.Ref.MarshalText()
+		hide := ""
+		if i >= c.Shown {
+			hide = ` display="none"`
+		}
 		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="5" fill="#fff" stroke="#1b3a6b" `+
-			`stroke-width="1.5"/>`, sx(g.At.X), sy(g.At.Y))
+			`stroke-width="1.5" data-grip=%q style="cursor:grab"%s/>`,
+			sx(g.At.X), sy(g.At.Y), string(ref), hide)
 	}
 	if c.Cross != nil {
 		x, y := sx(c.Cross.X), sy(c.Cross.Y)

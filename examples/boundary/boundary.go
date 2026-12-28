@@ -288,7 +288,7 @@ func (s Surface) Render() Rendered {
 	uri := pngHeatmap(s.Model, grid)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, box, box)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, box, box, 0.0, 0.0, box, box, 0.0, span, 0.0, span)
 	fmt.Fprintf(&b, `<image x="0" y="0" width="%.0f" height="%.0f" href=%q style="image-rendering:pixelated"/>`,
 		box, box, uri)
 

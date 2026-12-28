@@ -787,12 +787,30 @@ const NB = (function () {
   // Set per move; the scheduler already coalesces rapid waves), so the drag goes
   // through the same Head.Set chokepoint as a slider — the renderer reads, the
   // runtime writes, no cycle.
+  //
+  // Two things the drag must survive (#245, both measured in a real browser):
+  //  - Units. Every move is converted to DATA coordinates through the frame the
+  //    chart declares (gripFrame), so the notebook's Reconcile receives values in
+  //    its own domain whatever its geometry.
+  //  - Re-render. Each move recomputes the cell, and the new SVG replaces the old
+  //    one, taking the dragged element (and its pointer capture) with it. The
+  //    drag is tracked here, outside the DOM, and re-attached to the new element
+  //    for the same leaf:index when bindGrips runs on the fresh render.
+  //  - Moving axes. A chart may rescale to fit data the drag itself changes
+  //    (lotka's phase portrait fits the orbit the dragged start point sets).
+  //    Mapping each move through the latest render's frame then feeds back: the
+  //    axes grow, the same pointer position means a bigger value, the axes grow
+  //    again, and the point runs away. So a drag is read in the frame the user
+  //    grabbed in, frozen at pointerdown until release.
+  let drag = null; // {leaf, i, pointerId, clientX, clientY, frame} while a pointer is down on a grip
+  document.addEventListener('pointerup', () => { drag = null; }, true);
+  document.addEventListener('pointercancel', () => { drag = null; }, true);
   function bindGrips(body) {
     const svg = body.querySelector('svg');
     if (!svg) return;
     const handles = [...svg.querySelectorAll('[data-grip]')];
     if (!handles.length) return;
-    // Group handles by leaf; the drag emits that leaf's full [{x,y}] set.
+    // Group handles by leaf; the drag emits that leaf's full [x0,y0,...] set.
     const byLeaf = {};
     for (const h of handles) {
       const [leaf, idx] = h.getAttribute('data-grip').split(':');
@@ -800,42 +818,76 @@ const NB = (function () {
     }
     for (const leaf in byLeaf) {
       const grips = byLeaf[leaf].sort((a, b) => a.i - b.i);
-      // Emit a FLAT [x0,y0,x1,y1,...] — the coercer homogenizes to []float64 and
-      // the notebook's Reconcile pairs them back into its own point type (the
-      // label/value gap again: the wire carries primitives, the notebook owns
-      // the domain shape).
-      const pts = () => grips.flatMap(g => { const p = svgPoint(svg, g.el); return [p.X, p.Y]; });
+      // Emit a FLAT [x0,y0,x1,y1,...] in data units — the coercer homogenizes to
+      // []float64 and the notebook's Reconcile pairs them back into its own point
+      // type (the wire carries primitives, the notebook owns the domain shape).
+      const pts = () => grips.flatMap(g => {
+        const p = (drag && drag.leaf === leaf && drag.i === g.i)
+          ? (v => viewToData(drag.frame, v.x, v.y))(clientToView(g.el.ownerSVGElement, drag.clientX, drag.clientY))
+          : gripData(g.el);
+        return [p.x, p.y];
+      });
+      const follow = (g, clientX, clientY) => {
+        const v = clientToView(g.el.ownerSVGElement, clientX, clientY);
+        g.el.setAttribute('cx', v.x.toFixed(1)); g.el.setAttribute('cy', v.y.toFixed(1));
+      };
+      const attach = (g, pointerId) => {
+        g.el.style.cursor = 'grabbing';
+        g.el.onpointermove = (ev) => {
+          if (!drag || drag.pointerId !== ev.pointerId) return;
+          drag.clientX = ev.clientX; drag.clientY = ev.clientY;
+          follow(g, ev.clientX, ev.clientY);
+          onEdit(leaf, pts()); // continuous: whole point set, every move
+        };
+        g.el.onpointerup = () => { g.el.style.cursor = 'grab'; g.el.onpointermove = null; g.el.onpointerup = null; drag = null; };
+        try { g.el.setPointerCapture(pointerId); } catch { drag = null; }
+      };
       for (const g of grips) {
         g.el.style.cursor = 'grab';
         g.el.onpointerdown = (e) => {
-          e.preventDefault(); g.el.setPointerCapture(e.pointerId); g.el.style.cursor = 'grabbing';
-          const move = (ev2) => {
-            const p = clientToSvgData(svg, ev2.clientX, ev2.clientY);
-            g.el.setAttribute('cx', svgX(svg, p.x)); g.el.setAttribute('cy', svgY(svg, p.y));
-            onEdit(leaf, pts()); // continuous: whole point set, every move
-          };
-          const up = () => { g.el.style.cursor = 'grab'; g.el.onpointermove = null; g.el.onpointerup = null; };
-          g.el.onpointermove = move; g.el.onpointerup = up;
+          e.preventDefault();
+          drag = { leaf, i: g.i, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, frame: gripFrame(g.el) };
+          attach(g, e.pointerId);
         };
+        // A fresh render of the grip being dragged: keep it under the pointer
+        // (the render reflects an earlier move) and carry the drag on.
+        if (drag && drag.leaf === leaf && drag.i === g.i) {
+          follow(g, drag.clientX, drag.clientY);
+          attach(g, drag.pointerId);
+        }
       }
     }
   }
-  // The chart draws in a 0..1 data space mapped to the SVG viewBox with a pad;
-  // these invert that mapping. Kept simple: pad and range match the notebook's
-  // Chart.Render (the demo uses pad=40 over a 720x420 viewBox, data 0..1).
-  function svgBox(svg) { const vb = svg.viewBox.baseVal; return vb && vb.width ? vb : { width: 720, height: 420 }; }
-  const PAD = 40;
-  function svgX(svg, dx) { const b = svgBox(svg); return (PAD + dx * (b.width - 2 * PAD)).toFixed(1); }
-  function svgY(svg, dy) { const b = svgBox(svg); return (b.height - PAD - dy * (b.height - 2 * PAD)).toFixed(1); }
-  function svgPoint(svg, el) {
-    const b = svgBox(svg);
-    const cx = +el.getAttribute('cx'), cy = +el.getAttribute('cy');
-    return { X: (cx - PAD) / (b.width - 2 * PAD), Y: (b.height - PAD - cy) / (b.height - 2 * PAD) };
+  // gripFrame is the grip coordinate contract: the chart declares, on the <svg>
+  // or on any ancestor of its grips,
+  //   data-grip-frame="left top right bottom xmin xmax ymin ymax"
+  // — its plot rectangle in viewBox units and the data values at its edges (xmin
+  // at left, xmax at right, ymin at bottom, ymax at top). A chart without one
+  // gets the legacy frame: a 40-unit pad inside the viewBox over data 0..1, the
+  // geometry this client once assumed for every chart (#245).
+  function gripFrame(el) {
+    const host = el.closest('[data-grip-frame]');
+    if (host) {
+      const f = host.getAttribute('data-grip-frame').trim().split(/[\s,]+/).map(Number);
+      if (f.length === 8 && f.every(Number.isFinite) && f[2] !== f[0] && f[3] !== f[1]) return f;
+    }
+    const svg = el.ownerSVGElement, vb = svg.viewBox.baseVal;
+    const w = vb && vb.width ? vb.width : 720, h = vb && vb.height ? vb.height : 420, P = 40;
+    return [P, P, w - P, h - P, 0, 1, 0, 1];
   }
-  function clientToSvgData(svg, clientX, clientY) {
-    const r = svg.getBoundingClientRect(), b = svgBox(svg);
-    const vx = (clientX - r.left) / r.width * b.width, vy = (clientY - r.top) / r.height * b.height;
-    return { x: (vx - PAD) / (b.width - 2 * PAD), y: (b.height - PAD - vy) / (b.height - 2 * PAD) };
+  function viewToData(f, vx, vy) {
+    const [l, t, r, b, x0, x1, y0, y1] = f;
+    return { x: x0 + (vx - l) / (r - l) * (x1 - x0), y: y0 + (b - vy) / (b - t) * (y1 - y0) };
+  }
+  function gripData(el) { return viewToData(gripFrame(el), +el.getAttribute('cx'), +el.getAttribute('cy')); }
+  // clientToView maps a pointer position to viewBox units through the SVG's own
+  // screen transform, so CSS scaling and preserveAspectRatio letterboxing are
+  // accounted for rather than assumed away.
+  function clientToView(svg, clientX, clientY) {
+    const m = svg.getScreenCTM();
+    if (m) { const p = new DOMPoint(clientX, clientY).matrixTransform(m.inverse()); return { x: p.x, y: p.y }; }
+    const r = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+    return { x: (clientX - r.left) / r.width * vb.width, y: (clientY - r.top) / r.height * vb.height };
   }
 
   // renderTable draws a Table leaf's editable grid in its cell body (a table
