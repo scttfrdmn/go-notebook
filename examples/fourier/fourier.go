@@ -337,7 +337,7 @@ func (c Chart) Render() Rendered {
 	sy := func(v float64) float64 { return box - v/plane*box } // y up
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, box, box)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, box, box, 0.0, 0.0, box, box, 0.0, plane, 0.0, plane)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, box, box)
 
 	// Target outline — faint, closed.

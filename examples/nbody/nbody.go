@@ -360,7 +360,7 @@ func (c OrbitChart) Render() Rendered {
 	sy := func(v float64) float64 { return h - pad - (v-lo)/(hi-lo)*(h-2*pad) }
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, w, h)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, w, h, pad, pad, w-pad, h-pad, lo, hi, lo, hi)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, w, h)
 	fmt.Fprintf(&b, `<rect x="%.0f" y="%.0f" width="%.0f" height="%.0f" fill="none" stroke="#e7ebf0"/>`,
 		pad, pad, w-2*pad, h-2*pad)

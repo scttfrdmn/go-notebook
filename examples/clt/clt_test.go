@@ -129,7 +129,7 @@ func TestViewsRenderAndGrip(t *testing.T) {
 	if !strings.HasPrefix(pv.Data, "<svg") {
 		t.Error("population view is not SVG")
 	}
-	if got := strings.Count(pv.Data, "data-grip"); got != bins {
+	if got := strings.Count(pv.Data, `data-grip="`); got != bins {
 		t.Errorf("population view has %d grips, want %d (one per bar)", got, bins)
 	}
 	mv := samplingView(sampling(d, 5, 1000, 1)).Render()

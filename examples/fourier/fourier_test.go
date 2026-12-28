@@ -105,7 +105,7 @@ func TestViewRendersWithGrips(t *testing.T) {
 	if !strings.HasPrefix(data, "<svg") {
 		t.Fatal("view is not SVG")
 	}
-	if got := strings.Count(data, "data-grip"); got != len(outline.Value) {
+	if got := strings.Count(data, `data-grip="`); got != len(outline.Value) {
 		t.Errorf("%d grips, want %d (one per vertex)", got, len(outline.Value))
 	}
 }

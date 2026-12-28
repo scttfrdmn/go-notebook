@@ -103,7 +103,7 @@ func TestPlotRendersWithGrips(t *testing.T) {
 	if !strings.HasPrefix(data, "<svg") {
 		t.Fatal("plot is not SVG")
 	}
-	if got := strings.Count(data, "data-grip"); got != 3 {
+	if got := strings.Count(data, `data-grip="`); got != 3 {
 		t.Errorf("%d grips, want 3 (one per centroid)", got)
 	}
 	// at least two distinct cluster colours are used (points really are grouped) —

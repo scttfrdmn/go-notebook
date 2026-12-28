@@ -297,7 +297,7 @@ func (c Chart) Render() Rendered {
 	sy := func(v float64) float64 { return box - v/plane*box }
 
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f">`, box, box)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" data-grip-frame="%g %g %g %g %g %g %g %g">`, box, box, 0.0, 0.0, box, box, 0.0, plane, 0.0, plane)
 	fmt.Fprintf(&b, `<rect width="%.0f" height="%.0f" fill="#fff"/>`, box, box)
 	fmt.Fprintf(&b, `<rect x="1" y="1" width="%.0f" height="%.0f" fill="none" stroke="#e7ebf0"/>`, box-2, box-2)
 
@@ -319,7 +319,7 @@ func (c Chart) Render() Rendered {
 	// draggable initial centroids as ringed grips
 	for _, g := range c.Grips {
 		ref, _ := g.Ref.MarshalText()
-		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="9" fill="none" stroke="#1b3a6b" stroke-width="2" `+
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="9" fill="none" pointer-events="all" stroke="#1b3a6b" stroke-width="2" `+
 			`stroke-dasharray="3 2" data-grip=%q style="cursor:grab"/>`, sx(g.At.X), sy(g.At.Y), string(ref))
 	}
 	fmt.Fprintf(&b, `<text x="12" y="24" font-family="sans-serif" font-size="12" fill="#1b3a6b">`+
